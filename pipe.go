@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// Out is a line renraku writes on stdout. Only the fields a type uses are set.
+// Out is a line whatspipe writes on stdout. Only the fields a type uses are set.
 type Out struct {
 	Type    string `json:"type"`
 	Ref     string `json:"ref,omitempty"`

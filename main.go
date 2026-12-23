@@ -1,5 +1,5 @@
-// renraku turns a WhatsApp account into a pipe: linked to it as a device (as WhatsApp Web is),
-// `renraku run` writes the text messages from allowed numbers to stdout as JSON Lines and sends
+// whatspipe turns a WhatsApp account into a pipe: linked to it as a device (as WhatsApp Web is),
+// `whatspipe run` writes the text messages from allowed numbers to stdout as JSON Lines and sends
 // the messages written to its stdin. See README.md for the protocol.
 package main
 
@@ -19,7 +19,7 @@ import (
 
 // name is the program's name, in its messages, its default folder and on the phone's list of
 // linked devices.
-const name = "renraku"
+const name = "whatspipe"
 
 const usage = name + ` turns a WhatsApp account into a stdin/stdout pipe.
 

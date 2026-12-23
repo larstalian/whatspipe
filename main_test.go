@@ -89,7 +89,7 @@ func TestNothingTouchedBeforeCommandChecked(t *testing.T) {
 			t.Errorf("%v: no error", args)
 		}
 	}
-	// And a good command refuses a folder that isn't renraku's.
+	// And a good command refuses a folder that isn't whatspipe's.
 	if _, err := cli(t, dir, "allowed"); err == nil {
 		t.Error("allowed in someone else's folder: no error")
 	}

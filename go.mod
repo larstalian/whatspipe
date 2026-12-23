@@ -1,4 +1,4 @@
-module github.com/larstalian/renraku
+module github.com/larstalian/whatspipe
 
 go 1.26.0
 

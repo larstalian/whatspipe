@@ -280,7 +280,7 @@ func types_(t *testing.T, out string) string {
 }
 
 // An allowed number that now belongs to another WhatsApp account (a new LID) is held, even
-// though no key renraku has seen changed: the new account's addresses are new to it.
+// though no key whatspipe has seen changed: the new account's addresses are new to it.
 func TestNewAccountHoldsNumber(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := cli(t, dir, "allow", "+4712345678"); err != nil {
@@ -411,7 +411,7 @@ func TestUpdateAllowLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := prepareDir(dir); err != nil {
-		t.Fatalf("its own lock file made the folder not renraku's: %v", err)
+		t.Fatalf("its own lock file made the folder not whatspipe's: %v", err)
 	}
 }
 
