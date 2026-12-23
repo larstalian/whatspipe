@@ -41,7 +41,7 @@ func noLookup(context.Context, types.JID) (types.JID, error) {
 
 func TestIncomingText(t *testing.T) {
 	ctx := context.Background()
-	in, ok := incoming(ctx, msg(alicePN, alicePN, text("hi")), noLookup)
+	in, ok := incoming(ctx, msg(alicePN, alicePN, text("hi")), noLookup, noLookup)
 	if !ok || in.From != "+4712345678" || in.Text != "hi" || in.ID != "3EB0ABC" || in.Media != "" ||
 		!in.Time.Equal(time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)) {
 		t.Fatalf("%+v %v", in, ok)
@@ -49,11 +49,11 @@ func TestIncomingText(t *testing.T) {
 	// From a device of the sender's other than the phone.
 	dev := alicePN
 	dev.Device = 3
-	if in, ok := incoming(ctx, msg(alicePN, dev, text("hi")), noLookup); !ok || in.From != "+4712345678" {
+	if in, ok := incoming(ctx, msg(alicePN, dev, text("hi")), noLookup, noLookup); !ok || in.From != "+4712345678" {
 		t.Fatalf("device address: %+v %v", in, ok)
 	}
 	ext := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("see https://example.com")}}
-	if in, ok := incoming(ctx, msg(alicePN, alicePN, ext), noLookup); !ok || in.Text != "see https://example.com" {
+	if in, ok := incoming(ctx, msg(alicePN, alicePN, ext), noLookup, noLookup); !ok || in.Text != "see https://example.com" {
 		t.Fatalf("extended text: %+v %v", in, ok)
 	}
 }
@@ -66,7 +66,7 @@ func TestIncomingCaptions(t *testing.T) {
 		"document": {DocumentMessage: &waE2E.DocumentMessage{Caption: proto.String("cap")}},
 	}
 	for media, m := range cases {
-		in, ok := incoming(ctx, msg(alicePN, alicePN, m), noLookup)
+		in, ok := incoming(ctx, msg(alicePN, alicePN, m), noLookup, noLookup)
 		if !ok || in.Text != "cap" || in.Media != media {
 			t.Errorf("%s: %+v %v", media, in, ok)
 		}
@@ -78,7 +78,7 @@ func TestIncomingLID(t *testing.T) {
 	// WhatsApp gave the number with the message.
 	m := msg(aliceLID, aliceLID, text("hi"))
 	m.Info.SenderAlt = alicePN
-	if in, ok := incoming(ctx, m, noLookup); !ok || in.From != "+4712345678" {
+	if in, ok := incoming(ctx, m, noLookup, noLookup); !ok || in.From != "+4712345678" {
 		t.Fatalf("with SenderAlt: %+v %v", in, ok)
 	}
 	// It told this device before.
@@ -88,11 +88,11 @@ func TestIncomingLID(t *testing.T) {
 		}
 		return types.JID{}, errors.New("unknown")
 	}
-	if in, ok := incoming(ctx, msg(aliceLID, aliceLID, text("hi")), lookup); !ok || in.From != "+4712345678" {
+	if in, ok := incoming(ctx, msg(aliceLID, aliceLID, text("hi")), lookup, noLookup); !ok || in.From != "+4712345678" {
 		t.Fatalf("from the store: %+v %v", in, ok)
 	}
 	// Not known: no number, which the pipe drops.
-	in, ok := incoming(ctx, msg(aliceLID, aliceLID, text("hi")), noLookup)
+	in, ok := incoming(ctx, msg(aliceLID, aliceLID, text("hi")), noLookup, noLookup)
 	if ok && in.From != "" {
 		t.Fatalf("unknown LID got a number: %+v", in)
 	}
@@ -136,7 +136,7 @@ func TestIncomingDropped(t *testing.T) {
 		}}),
 	}
 	for name, m := range cases {
-		if in, ok := incoming(ctx, m, noLookup); ok {
+		if in, ok := incoming(ctx, m, noLookup, noLookup); ok {
 			t.Errorf("%s: passed as %+v", name, in)
 		}
 	}

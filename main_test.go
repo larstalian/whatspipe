@@ -77,10 +77,12 @@ func TestNothingTouchedBeforeCommandChecked(t *testing.T) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	chmod(t, dir, 0o755)
 	script := filepath.Join(dir, "build.sh")
 	if err := os.WriteFile(script, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	chmod(t, script, 0o755)
 	bad := [][]string{{"frobnicate"}, {"allow", "junk"}, {"allow"}, {"run", "extra"}, {"link", "x"}}
 	for _, args := range bad {
 		if _, err := cli(t, dir, args...); err == nil {

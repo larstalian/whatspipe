@@ -329,7 +329,10 @@ type pnLookup func(ctx context.Context, lid types.JID) (types.JID, error)
 // incoming is m as the pipe takes it: a text (or a media caption) from someone else in a
 // one-to-one chat, with the sender's phone number when it's known. Groups, broadcasts, status,
 // newsletters, edits, what this account sent itself and everything without text give false.
-func incoming(ctx context.Context, m *events.Message, lookup pnLookup) (Incoming, bool) {
+//
+// lookup finds the phone number WhatsApp told this device for a LID, lidOf the LID for a phone
+// number.
+func incoming(ctx context.Context, m *events.Message, lookup, lidOf pnLookup) (Incoming, bool) {
 	info := m.Info
 	if m.Message == nil || m.IsEdit || info.IsFromMe || info.IsGroup {
 		return Incoming{}, false
@@ -346,11 +349,20 @@ func incoming(ctx context.Context, m *events.Message, lookup pnLookup) (Incoming
 		Source: [2]types.JID{info.Chat.ToNonAD(), info.Sender.ToNonAD()},
 	}
 	sender := info.Sender.ToNonAD()
+	alt := info.SenderAlt.ToNonAD()
 	switch sender.Server {
 	case types.DefaultUserServer:
 		in.From = "+" + sender.User
+		if alt.Server == types.HiddenUserServer {
+			in.LID = alt.User
+		} else if lidOf != nil {
+			if lid, err := lidOf(ctx, sender); err == nil && lid.Server == types.HiddenUserServer {
+				in.LID = lid.User
+			}
+		}
 	case types.HiddenUserServer:
-		if alt := info.SenderAlt.ToNonAD(); alt.Server == types.DefaultUserServer {
+		in.LID = sender.User
+		if alt.Server == types.DefaultUserServer {
 			in.From = "+" + alt.User
 		} else if lookup != nil {
 			if pn, err := lookup(ctx, sender); err == nil && pn.Server == types.DefaultUserServer {
@@ -416,11 +428,9 @@ func cmdRun(ctx context.Context, dir string, stdin io.Reader, stdout io.Writer) 
 	wa := &waClient{client: client}
 	pipe = NewPipe(stdout, wa, allowedIn(dir))
 	pipe.Hold = holdIn(dir, time.Now)
-	// A contact's phone asking for a message again gets it only while its number is allowed
-	// and not held.
+	pipe.SameAccount = lidIn(dir)
 	client.PreRetryCallback = func(r *events.Receipt, _ types.MessageID, _ int, _ *waE2E.Message) bool {
-		n := numberOf(ctx, r.Sender, lookup)
-		return n != "" && pipe.Allowed(n)
+		return retryAllowed(ctx, r, lookup, pipe.Allows)
 	}
 
 	fatal := make(chan error, 1)
@@ -430,8 +440,9 @@ func cmdRun(ctx context.Context, dir string, stdin io.Reader, stdout io.Writer) 
 		default:
 		}
 	}
+	pipe.Fail = quit
 	stopped := make(chan struct{})
-	ev := runEvents{ctx: ctx, pipe: pipe, lookup: lookup, me: func() string { return me(client.Store) }, quit: quit}
+	ev := runEvents{ctx: ctx, pipe: pipe, lookup: lookup, lidOf: device.LIDs.GetLIDForPN, me: func() string { return me(client.Store) }, quit: quit}
 	client.AddEventHandler(func(e any) {
 		select {
 		case <-stopped:
@@ -467,6 +478,7 @@ type runEvents struct {
 	ctx    context.Context
 	pipe   *Pipe
 	lookup pnLookup
+	lidOf  pnLookup
 	me     func() string
 	quit   func(error)
 }
@@ -474,7 +486,7 @@ type runEvents struct {
 func (r runEvents) handle(e any) {
 	switch v := e.(type) {
 	case *events.Message:
-		if in, ok := incoming(r.ctx, v, r.lookup); ok {
+		if in, ok := incoming(r.ctx, v, r.lookup, r.lidOf); ok {
 			r.pipe.Message(in)
 		}
 	case *events.IdentityChange:
@@ -498,4 +510,15 @@ func (r runEvents) handle(e any) {
 	case *events.ClientOutdated:
 		r.quit(fmt.Errorf("WhatsApp says this client is too old: update %s", name))
 	}
+}
+
+// retryAllowed says whether a phone asking for a message again gets it: the account's own
+// devices do (they keep a copy of what it sent), a contact only while its number is allowed
+// and not held.
+func retryAllowed(ctx context.Context, r *events.Receipt, lookup pnLookup, allows func(string) bool) bool {
+	if r.IsFromMe {
+		return true
+	}
+	n := numberOf(ctx, r.Sender, lookup)
+	return n != "" && allows(n)
 }

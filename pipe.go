@@ -47,6 +47,8 @@ type Incoming struct {
 	Time  time.Time
 	// Where a read receipt for it goes, as the Client knows it.
 	Source any
+	// The sender's WhatsApp account (its LID's user), when known.
+	LID string
 }
 
 // Client is what the pipe needs from WhatsApp. Numbers are E.164.
@@ -66,13 +68,44 @@ type Pipe struct {
 	Allowed func(number string) bool
 	// Hold stops allowing a number whose WhatsApp identity changed, and says whether it was
 	// allowed until now. Nil: identity changes aren't acted on.
-	Hold func(number string) bool
+	Hold func(number string) (bool, error)
+	// SameAccount says whether a message from number by account lid is from the account the
+	// number was first seen with (recording it the first time). Nil: not checked.
+	SameAccount func(number, lid string) (bool, error)
+	// Fail ends the pipe: a hold couldn't be saved.
+	Fail func(error)
 	// How long one send may take.
 	SendTimeout time.Duration
 
 	mu    sync.Mutex
 	out   *json.Encoder
 	ready bool
+	// Numbers held in this process only, because saving the hold failed.
+	stuck map[string]bool
+}
+
+// Allows: number is allowed and not held.
+func (p *Pipe) Allows(number string) bool {
+	p.mu.Lock()
+	stuck := p.stuck[number]
+	p.mu.Unlock()
+	return !stuck && p.Allowed(number)
+}
+
+// stick holds number in this process, as a hold that couldn't be saved, and ends the pipe:
+// carrying on, the next look at the allowlist would let it through again.
+func (p *Pipe) stick(number string, err error) {
+	p.mu.Lock()
+	if p.stuck == nil {
+		p.stuck = map[string]bool{}
+	}
+	p.stuck[number] = true
+	p.mu.Unlock()
+	err = fmt.Errorf("%w; stopping, so %s's messages aren't passed on. Until you've checked it's still them: %s disallow %s", err, number, name, number)
+	log.Print(err)
+	if p.Fail != nil {
+		p.Fail(err)
+	}
 }
 
 func NewPipe(stdout io.Writer, c Client, allowed func(string) bool) *Pipe {
@@ -113,7 +146,14 @@ func (p *Pipe) Unlinked() { p.emit(Out{Type: "unlinked"}) }
 // phone, or someone else holding the number now. An allowed number is held, and the consumer
 // told once.
 func (p *Pipe) IdentityChanged(number string) {
-	if number == "" || p.Hold == nil || !p.Hold(number) {
+	if number == "" || p.Hold == nil {
+		return
+	}
+	newly, err := p.Hold(number)
+	if err != nil {
+		p.stick(number, fmt.Errorf("couldn't save that %s is held: %w", number, err))
+	}
+	if !newly {
 		return
 	}
 	log.Printf("%s's WhatsApp identity changed: its messages are dropped and nothing is sent to it until you run %s allow %s", number, name, number)
@@ -122,8 +162,20 @@ func (p *Pipe) IdentityChanged(number string) {
 
 // Message passes in on when its sender is on the allowlist, and says whether it did.
 func (p *Pipe) Message(in Incoming) bool {
-	if in.ID == "" || in.From == "" || in.Text == "" || !p.Allowed(in.From) {
+	if in.ID == "" || in.From == "" || in.Text == "" || !p.Allows(in.From) {
 		return false
+	}
+	if p.SameAccount != nil && in.LID != "" {
+		same, err := p.SameAccount(in.From, in.LID)
+		if err != nil {
+			p.stick(in.From, fmt.Errorf("couldn't check or record %s's WhatsApp account: %w", in.From, err))
+			return false
+		}
+		if !same {
+			// Another account writes as this number now.
+			p.IdentityChanged(in.From)
+			return false
+		}
 	}
 	p.Client.Remember(in)
 	p.emit(Out{
@@ -203,7 +255,7 @@ func (p *Pipe) send(ctx context.Context, in In) {
 		fail(err.Error())
 		return
 	}
-	if !p.Allowed(to) {
+	if !p.Allows(to) {
 		fail(to + " isn't on the allowlist")
 		return
 	}
@@ -232,7 +284,7 @@ func (p *Pipe) read(ctx context.Context, in In) {
 		p.emit(Out{Type: "error", Ref: in.Ref, Message: err.Error()})
 		return
 	}
-	if !p.Allowed(from) {
+	if !p.Allows(from) {
 		p.emit(Out{Type: "error", Ref: in.Ref, Message: from + " isn't on the allowlist"})
 		return
 	}

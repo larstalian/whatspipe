@@ -131,36 +131,36 @@ func cmdAllowed(dir string, stdout io.Writer) error {
 	return nil
 }
 
-// cmdAllow adds or removes number. Allowing a held number trusts its new identity.
+// cmdAllow adds or removes number. Allowing a held number trusts its new identity; allowing a
+// number again forgets the WhatsApp account it was seen with, so the next one is recorded.
 func cmdAllow(dir string, allow bool, n string, stdout io.Writer) error {
-	a, err := loadAllow(dir)
+	var said string
+	err := updateAllow(dir, func(a *allowlist) bool {
+		_, hadLID := a.LIDs[n]
+		held, has := a.held(n), a.has(n)
+		delete(a.LIDs, n)
+		delete(a.Held, n)
+		switch {
+		case allow && held:
+			said = fmt.Sprintf("Allowed %s again, with its new identity.", n)
+		case allow && has:
+			said = fmt.Sprintf("%s is already allowed.", n)
+			return hadLID
+		case allow:
+			a.Allow = append(a.Allow, n)
+			said = fmt.Sprintf("Allowed %s.", n)
+		case !has:
+			said = fmt.Sprintf("%s wasn't allowed.", n)
+			return held || hadLID
+		default:
+			a.Allow = slices.DeleteFunc(a.Allow, func(x string) bool { return x == n })
+			said = fmt.Sprintf("Disallowed %s.", n)
+		}
+		return true
+	})
 	if err != nil {
 		return err
 	}
-	switch {
-	case allow && a.held(n):
-		delete(a.Held, n)
-		if err := saveAllow(dir, a); err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "Allowed %s again, with its new identity.\n", n)
-	case allow && a.has(n):
-		fmt.Fprintf(stdout, "%s is already allowed.\n", n)
-	case allow:
-		a.Allow = append(a.Allow, n)
-		if err := saveAllow(dir, a); err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "Allowed %s.\n", n)
-	case !a.has(n):
-		fmt.Fprintf(stdout, "%s wasn't allowed.\n", n)
-	default:
-		a.Allow = slices.DeleteFunc(a.Allow, func(x string) bool { return x == n })
-		delete(a.Held, n)
-		if err := saveAllow(dir, a); err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "Disallowed %s.\n", n)
-	}
+	fmt.Fprintln(stdout, said)
 	return nil
 }

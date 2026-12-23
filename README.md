@@ -74,15 +74,17 @@ A number without `+` or `00` in front is refused rather than guessed at.
 refuses to send messages or read receipts to numbers not on it, so a bug in your program
 can't message strangers. An empty allowlist means nobody. It is the file `allowlist.json` in
 the store folder, read again on every message and every request, so `allow` and `disallow`
-take effect while `run` is running.
+take effect while `run` is running. Changes to it are made under a lock (`allowlist.lock`, on
+Unix and Windows), so `allow` and a running `run` can't undo each other's changes.
 
 ### Identity changes
 
-WhatsApp gives every phone its own identity key. When an allowed number's key changes, the
-phone behind that number is no longer the one you allowed, or at least not the same install:
-WhatsApp was reinstalled on it (a new phone, a reset, or just deleting and installing the app
-again all do it), or the number now belongs to someone else (a recycled number, a SIM swap,
-or someone who got the account's registration code).
+A WhatsApp account has an identity key on each of its devices, and an account id of its own
+(its LID). When an allowed number's key or account changes, the phone behind that number is no
+longer the one you allowed, or at least not the same install: WhatsApp was reinstalled on it
+(a new phone, a reset, or just deleting and installing the app again all do it), or the number
+now belongs to someone else (a recycled number, a SIM swap, or someone who got the account's
+registration code).
 
 wapipe can't tell those apart, so it holds the number: `run` writes
 
@@ -99,16 +101,30 @@ doesn't resend it earlier messages, as if it weren't on the allowlist. The hold 
 wapipe allow +4712345678
 ```
 
-Messages that number sent while it was held are not passed on later.
+Messages that number sent while it was held are not passed on later. If wapipe can't save a
+hold, it keeps it in memory and `run` exits 1, rather than carry on and forget it.
 
-The hold happens when wapipe first meets the new key, which is before the message that
-brought it is passed on. It only covers allowed numbers: anyone not on the allowlist is
-dropped anyway, and a number you add later is trusted as it is then.
+What holds a number, each before the message that brought it is passed on:
 
-One gap remains. WhatsApp usually tells wapipe of the new key as soon as it exists, but if the
-first wapipe hears of it is the new phone asking again for a message wapipe sent earlier
-(one the old phone never got), that one message is sent to the new phone before the hold
-starts.
+- **WhatsApp's notice** that the number's identity changed.
+- **A changed key on a device seen before**: one of the number's devices showing a key other
+  than the one wapipe stored for it.
+- **Another account for the number**: wapipe records the account (LID) each allowed number is
+  first seen with, in `allowlist.json`. A message from that number by a different account holds
+  it, whichever device or address it comes from. `wapipe allow` forgets the recorded account,
+  so the next one seen is recorded.
+
+What doesn't:
+
+- A new device of the same account, such as the contact linking WhatsApp on a computer: a
+  new device has no key to compare with, and is trusted like the first message from anyone.
+- A message whose sender's account WhatsApp didn't give and this device doesn't know: the
+  account check needs it.
+- Numbers not on the allowlist, which are dropped anyway. A number you add later is trusted as
+  it is then.
+- One message can still get out. If wapipe first meets a new key while sending (the new phone
+  asking again for a message wapipe sent earlier, one the old phone never got), that message
+  goes to the new phone before the hold starts. WhatsApp's notice usually comes first.
 
 ## The protocol
 

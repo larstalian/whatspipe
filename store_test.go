@@ -93,10 +93,12 @@ func TestPrepareDirModes(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	chmod(t, dir, 0o755)
 	f := filepath.Join(dir, deviceFile)
 	if err := os.WriteFile(f, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	chmod(t, f, 0o644)
 	if err := prepareDir(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -140,9 +142,11 @@ func TestPrepareDirLeavesOtherFiles(t *testing.T) {
 	if err := os.WriteFile(own, []byte(`{"allow":[]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	chmod(t, own, 0o644)
 	if err := os.WriteFile(other, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	chmod(t, other, 0o755)
 	if err := prepareDir(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -160,10 +164,12 @@ func TestPrepareDirRefusesOthersFolder(t *testing.T) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	chmod(t, dir, 0o755)
 	script := filepath.Join(dir, "build.sh")
 	if err := os.WriteFile(script, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	chmod(t, script, 0o755)
 	if err := prepareDir(dir); err == nil {
 		t.Fatal("a folder of other files was taken")
 	}
@@ -178,10 +184,19 @@ func TestPrepareDirRefusesOthersFolder(t *testing.T) {
 	if err := os.Mkdir(empty, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	chmod(t, empty, 0o755)
 	if err := prepareDir(empty); err != nil {
 		t.Fatal(err)
 	}
 	if m := mode(t, empty); m != 0o700 {
 		t.Errorf("empty folder: %o", m)
+	}
+}
+
+// chmod sets a mode whatever the umask (TestRunNotLinked sets wapipe's own).
+func chmod(t *testing.T, path string, m os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, m); err != nil {
+		t.Fatal(err)
 	}
 }

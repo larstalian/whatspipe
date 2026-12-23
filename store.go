@@ -15,12 +15,13 @@ import (
 const (
 	deviceFile = "device.db"
 	allowFile  = "allowlist.json"
+	lockName   = "allowlist.lock"
 )
 
 // ownFiles are the files wapipe keeps in its folder; it touches no others.
 var ownFiles = []string{
 	deviceFile, deviceFile + "-wal", deviceFile + "-shm", deviceFile + "-journal",
-	allowFile, "." + allowFile + ".tmp",
+	allowFile, "." + allowFile + ".tmp", lockName,
 }
 
 // defaultDir is $XDG_DATA_HOME/<name>, or ~/.local/share/<name> when XDG_DATA_HOME is unset or
@@ -72,10 +73,13 @@ type allowlist struct {
 	// Allowed numbers whose WhatsApp identity changed (since when): they count as not allowed
 	// until `allow` is run for them again.
 	Held map[string]time.Time `json:"held,omitempty"`
+	// The WhatsApp account (its LID) each allowed number was first seen with. A message from
+	// the number by another account holds it, as a changed key does.
+	LIDs map[string]string `json:"lids,omitempty"`
 }
 
 func loadAllow(dir string) (allowlist, error) {
-	var a allowlist
+	a := allowlist{Held: map[string]time.Time{}, LIDs: map[string]string{}}
 	path := filepath.Join(dir, allowFile)
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -102,7 +106,38 @@ func loadAllow(dir string) (allowlist, error) {
 		held[norm] = t
 	}
 	a.Held = held
+	lids := map[string]string{}
+	for n, l := range a.LIDs {
+		norm, err := normalizeNumber(n)
+		if err != nil {
+			return allowlist{}, fmt.Errorf("%s: %w", path, err)
+		}
+		lids[norm] = l
+	}
+	a.LIDs = lids
 	return a, nil
+}
+
+// updateAllow changes allowlist.json under an exclusive lock, so wapipe processes changing it
+// at once (run holding a number while `allow` runs) don't lose each other's changes. change
+// says whether it changed anything to save.
+func updateAllow(dir string, change func(a *allowlist) bool) error {
+	f, err := os.OpenFile(filepath.Join(dir, lockName), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close() // and with it the lock
+	if err := lockFile(f); err != nil {
+		return fmt.Errorf("locking the allowlist: %w", err)
+	}
+	a, err := loadAllow(dir)
+	if err != nil {
+		return err
+	}
+	if !change(&a) {
+		return nil
+	}
+	return saveAllow(dir, a)
 }
 
 // saveAllow writes allowlist.json whole, through a rename, so a running pipe never reads half
@@ -137,22 +172,46 @@ func allowedIn(dir string) func(number string) bool {
 }
 
 // holdIn holds an allowed number whose WhatsApp identity changed, and says whether that's new
-// (false for a number not on the allowlist, or already held).
-func holdIn(dir string, now func() time.Time) func(number string) bool {
-	return func(n string) bool {
-		a, err := loadAllow(dir)
+// (false for a number not on the allowlist, or already held). An error means it may not be
+// saved.
+func holdIn(dir string, now func() time.Time) func(number string) (bool, error) {
+	return func(n string) (bool, error) {
+		held := false
+		err := updateAllow(dir, func(a *allowlist) bool {
+			if !a.has(n) || a.held(n) {
+				return false
+			}
+			a.Held[n] = now().UTC()
+			held = true
+			return true
+		})
+		return held || err != nil, err
+	}
+}
+
+// lidIn checks an allowed number's message came from the WhatsApp account (LID) it was first
+// seen with, and records it the first time. False: another account wrote as that number.
+func lidIn(dir string) func(number, lid string) (bool, error) {
+	return func(n, lid string) (bool, error) {
+		same := true
+		err := updateAllow(dir, func(a *allowlist) bool {
+			if !a.ok(n) || lid == "" {
+				return false
+			}
+			switch was := a.LIDs[n]; was {
+			case lid:
+				return false
+			case "":
+				a.LIDs[n] = lid
+				return true
+			}
+			same = false
+			return false
+		})
 		if err != nil {
-			log.Printf("reading the allowlist: %v", err)
-			return false
+			return false, err
 		}
-		if !a.has(n) || a.held(n) {
-			return false
-		}
-		a.Held[n] = now().UTC()
-		if err := saveAllow(dir, a); err != nil {
-			log.Printf("couldn't save that %s is held: %v", n, err)
-		}
-		return true
+		return same, nil
 	}
 }
 
