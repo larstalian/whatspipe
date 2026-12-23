@@ -45,20 +45,28 @@ type Incoming struct {
 	// "image", "video" or "document" when Text is that media's caption.
 	Media string
 	Time  time.Time
+	// Where a read receipt for it goes, as the Client knows it.
+	Source any
 }
 
 // Client is what the pipe needs from WhatsApp. Numbers are E.164.
 type Client interface {
 	Send(ctx context.Context, to, text string) (id string, err error)
 	MarkRead(ctx context.Context, id, from string) error
+	// Remember is told of each message passed on, before it's written out, so a read for it
+	// can go where it came from.
+	Remember(in Incoming)
 }
 
 // Pipe turns WhatsApp events into stdout lines and stdin lines into WhatsApp calls. Who it
-// passes on and sends to is decided by Allowed, asked each time, so the allowlist can change
-// while it runs.
+// passes on, sends to and sends read receipts to is decided by Allowed, asked each time, so the
+// allowlist can change while it runs.
 type Pipe struct {
 	Client  Client
 	Allowed func(number string) bool
+	// Hold stops allowing a number whose WhatsApp identity changed, and says whether it was
+	// allowed until now. Nil: identity changes aren't acted on.
+	Hold func(number string) bool
 	// How long one send may take.
 	SendTimeout time.Duration
 
@@ -101,11 +109,23 @@ func (p *Pipe) Disconnected() { p.emit(Out{Type: "disconnected"}) }
 
 func (p *Pipe) Unlinked() { p.emit(Out{Type: "unlinked"}) }
 
+// IdentityChanged is called when number's WhatsApp identity key changed: a reinstall, a new
+// phone, or someone else holding the number now. An allowed number is held, and the consumer
+// told once.
+func (p *Pipe) IdentityChanged(number string) {
+	if number == "" || p.Hold == nil || !p.Hold(number) {
+		return
+	}
+	log.Printf("%s's WhatsApp identity changed: its messages are dropped and nothing is sent to it until you run %s allow %s", number, name, number)
+	p.emit(Out{Type: "identity_changed", From: number})
+}
+
 // Message passes in on when its sender is on the allowlist, and says whether it did.
 func (p *Pipe) Message(in Incoming) bool {
 	if in.ID == "" || in.From == "" || in.Text == "" || !p.Allowed(in.From) {
 		return false
 	}
+	p.Client.Remember(in)
 	p.emit(Out{
 		Type:  "message",
 		ID:    in.ID,
@@ -210,6 +230,10 @@ func (p *Pipe) read(ctx context.Context, in In) {
 	from, err := normalizeNumber(in.From)
 	if err != nil {
 		p.emit(Out{Type: "error", Ref: in.Ref, Message: err.Error()})
+		return
+	}
+	if !p.Allowed(from) {
+		p.emit(Out{Type: "error", Ref: in.Ref, Message: from + " isn't on the allowlist"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, p.SendTimeout)

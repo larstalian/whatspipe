@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -192,25 +193,35 @@ type waClient struct {
 	client *whatsmeow.Client
 
 	mu sync.Mutex
-	// The chat and sender of the messages passed on lately, so a read receipt goes to the
-	// addresses the message came from (which can be a LID rather than the phone number).
-	seen  map[string][2]types.JID
+	// Where the messages passed on lately came from, so a read receipt goes to the addresses a
+	// message came from (which can be a LID rather than the phone number).
+	seen  map[string]source
 	order []string
+}
+
+// source is where a message came from: its sender's number, its chat and sender addresses.
+type source struct {
+	from         string
+	chat, sender types.JID
 }
 
 const rememberMessages = 1000
 
-func (c *waClient) remember(id string, chat, sender types.JID) {
+func (c *waClient) Remember(in Incoming) {
+	addr, ok := in.Source.([2]types.JID)
+	if !ok {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.seen == nil {
-		c.seen = map[string][2]types.JID{}
+		c.seen = map[string]source{}
 	}
-	if _, ok := c.seen[id]; ok {
+	if _, ok := c.seen[in.ID]; ok {
 		return
 	}
-	c.seen[id] = [2]types.JID{chat, sender}
-	c.order = append(c.order, id)
+	c.seen[in.ID] = source{in.From, addr[0], addr[1]}
+	c.order = append(c.order, in.ID)
 	if len(c.order) > rememberMessages {
 		delete(c.seen, c.order[0])
 		c.order = c.order[1:]
@@ -229,14 +240,87 @@ func (c *waClient) Send(ctx context.Context, to, text string) (string, error) {
 	return resp.ID, nil
 }
 
+// MarkRead sends the receipt where the message came from, when it was passed on from that
+// number; otherwise to the number's own chat.
 func (c *waClient) MarkRead(ctx context.Context, id, from string) error {
+	src := c.receiptTo(id, from)
+	return c.client.MarkRead(ctx, []types.MessageID{id}, time.Now(), src.chat, src.sender)
+}
+
+func (c *waClient) receiptTo(id, from string) source {
 	c.mu.Lock()
-	addr, ok := c.seen[id]
-	c.mu.Unlock()
-	if !ok {
-		addr = [2]types.JID{userJID(from), userJID(from)}
+	defer c.mu.Unlock()
+	if src, ok := c.seen[id]; ok && src.from == from {
+		return src
 	}
-	return c.client.MarkRead(ctx, []types.MessageID{id}, time.Now(), addr[0], addr[1])
+	return source{from, userJID(from), userJID(from)}
+}
+
+// numberOf is the phone number of an address: its own for a phone-number address, the one
+// WhatsApp told this device for a LID, or "".
+func numberOf(ctx context.Context, jid types.JID, lookup pnLookup) string {
+	jid = jid.ToNonAD()
+	switch jid.Server {
+	case types.DefaultUserServer:
+		return "+" + jid.User
+	case types.HiddenUserServer:
+		if pn, err := lookup(ctx, jid); err == nil && pn.Server == types.DefaultUserServer {
+			return "+" + pn.User
+		}
+	}
+	return ""
+}
+
+// identityWatch wraps the device's identity store to see a contact's identity key change as
+// it happens: whatsmeow (trusting the new key, as it does by default) deletes the old key, or
+// all of a number's keys on WhatsApp's notice of a change, before it decrypts the message the
+// new key came with. So changed runs before that message is handed on.
+type identityWatch struct {
+	store.IdentityStore
+	// who is a Signal address ("4712345678:0", "123456789012345_1:0"), or a bare user when
+	// WhatsApp named only that.
+	changed func(ctx context.Context, who string)
+}
+
+func (w identityWatch) PutIdentity(ctx context.Context, address string, key [32]byte) error {
+	// Replacing a different key: a change, whichever way it came.
+	if trusted, err := w.IdentityStore.IsTrustedIdentity(ctx, address, key); err == nil && !trusted {
+		w.changed(ctx, address)
+	}
+	return w.IdentityStore.PutIdentity(ctx, address, key)
+}
+
+func (w identityWatch) DeleteIdentity(ctx context.Context, address string) error {
+	// A key is stored when the zero key isn't trusted for the address.
+	if trusted, err := w.IdentityStore.IsTrustedIdentity(ctx, address, [32]byte{}); err == nil && !trusted {
+		w.changed(ctx, address)
+	}
+	return w.IdentityStore.DeleteIdentity(ctx, address)
+}
+
+func (w identityWatch) DeleteAllIdentities(ctx context.Context, user string) error {
+	w.changed(ctx, user)
+	return w.IdentityStore.DeleteAllIdentities(ctx, user)
+}
+
+// identityNumbers are the phone numbers who (as identityWatch gives it) can be: "4712345678:0"
+// is +4712345678, "123456789012345_1:0" a LID with the number WhatsApp told this device for
+// it, and a bare user either.
+func identityNumbers(ctx context.Context, who string, lookup pnLookup) []string {
+	user, _, hasDevice := strings.Cut(who, ":")
+	user, agent, hasAgent := strings.Cut(user, "_")
+	var out []string
+	if !hasAgent {
+		if n, err := normalizeNumber("+" + user); err == nil {
+			out = append(out, n)
+		}
+	}
+	if hasAgent && agent == "1" || !hasDevice {
+		if n := numberOf(ctx, types.NewJID(user, types.HiddenUserServer), lookup); n != "" && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // pnLookup finds the phone number WhatsApp has told this device for a LID.
@@ -257,7 +341,10 @@ func incoming(ctx context.Context, m *events.Message, lookup pnLookup) (Incoming
 	if text == "" {
 		return Incoming{}, false
 	}
-	in := Incoming{ID: info.ID, Text: text, Media: media, Time: info.Timestamp}
+	in := Incoming{
+		ID: info.ID, Text: text, Media: media, Time: info.Timestamp,
+		Source: [2]types.JID{info.Chat.ToNonAD(), info.Sender.ToNonAD()},
+	}
 	sender := info.Sender.ToNonAD()
 	switch sender.Server {
 	case types.DefaultUserServer:
@@ -316,11 +403,25 @@ func cmdRun(ctx context.Context, dir string, stdin io.Reader, stdout io.Writer) 
 	if a, err := loadAllow(dir); err == nil && len(a.Allow) == 0 {
 		log.Printf("the allowlist is empty, so no messages are passed on and none can be sent: %s allow <number>", name)
 	}
+	var pipe *Pipe
+	lookup := device.LIDs.GetPNForLID
+	device.Identities = identityWatch{device.Identities, func(ctx context.Context, who string) {
+		for _, n := range identityNumbers(ctx, who, lookup) {
+			pipe.IdentityChanged(n)
+		}
+	}}
 	client := newClient(device)
 	// No network at the start is a disconnection like any other: keep trying.
 	client.InitialAutoReconnect = true
 	wa := &waClient{client: client}
-	pipe := NewPipe(stdout, wa, allowedIn(dir))
+	pipe = NewPipe(stdout, wa, allowedIn(dir))
+	pipe.Hold = holdIn(dir, time.Now)
+	// A contact's phone asking for a message again gets it only while its number is allowed
+	// and not held.
+	client.PreRetryCallback = func(r *events.Receipt, _ types.MessageID, _ int, _ *waE2E.Message) bool {
+		n := numberOf(ctx, r.Sender, lookup)
+		return n != "" && pipe.Allowed(n)
+	}
 
 	fatal := make(chan error, 1)
 	quit := func(err error) {
@@ -330,33 +431,12 @@ func cmdRun(ctx context.Context, dir string, stdin io.Reader, stdout io.Writer) 
 		}
 	}
 	stopped := make(chan struct{})
+	ev := runEvents{ctx: ctx, pipe: pipe, lookup: lookup, me: func() string { return me(client.Store) }, quit: quit}
 	client.AddEventHandler(func(e any) {
 		select {
 		case <-stopped:
-			return
 		default:
-		}
-		switch v := e.(type) {
-		case *events.Message:
-			in, ok := incoming(ctx, v, client.Store.LIDs.GetPNForLID)
-			if !ok {
-				return
-			}
-			wa.remember(in.ID, v.Info.Chat.ToNonAD(), v.Info.Sender.ToNonAD())
-			pipe.Message(in)
-		case *events.Connected:
-			pipe.Connected(me(client.Store))
-		case *events.Disconnected:
-			pipe.Disconnected()
-		case *events.LoggedOut:
-			pipe.Unlinked()
-			quit(exitError{3, fmt.Errorf("WhatsApp unlinked this device (%s): run `%s link` again", v.Reason, name)})
-		case *events.StreamReplaced:
-			quit(fmt.Errorf("another client connected with this link; only one %s can run per store", name))
-		case *events.TemporaryBan:
-			quit(errors.New(v.String()))
-		case *events.ClientOutdated:
-			quit(fmt.Errorf("WhatsApp says this client is too old: update %s", name))
+			ev.handle(e)
 		}
 	})
 	if err := client.Connect(); err != nil {
@@ -379,5 +459,43 @@ func cmdRun(ctx context.Context, dir string, stdin io.Reader, stdout io.Writer) 
 		return nil
 	case err := <-fatal:
 		return err
+	}
+}
+
+// runEvents is what run does with whatsmeow's events. quit ends run with its error.
+type runEvents struct {
+	ctx    context.Context
+	pipe   *Pipe
+	lookup pnLookup
+	me     func() string
+	quit   func(error)
+}
+
+func (r runEvents) handle(e any) {
+	switch v := e.(type) {
+	case *events.Message:
+		if in, ok := incoming(r.ctx, v, r.lookup); ok {
+			r.pipe.Message(in)
+		}
+	case *events.IdentityChange:
+		// identityWatch has seen the changes whatsmeow acts on already; this is for any other.
+		r.pipe.IdentityChanged(numberOf(r.ctx, v.JID, r.lookup))
+	case *events.Connected:
+		r.pipe.Connected(r.me())
+	case *events.Disconnected:
+		r.pipe.Disconnected()
+	case *events.LoggedOut:
+		// Also a ban (406) or a locked account (403); whatsmeow has deleted the device store.
+		r.pipe.Unlinked()
+		r.quit(exitError{3, fmt.Errorf("WhatsApp unlinked this device (%s): run `%s link` again", v.Reason, name)})
+	case *events.StreamReplaced:
+		r.quit(fmt.Errorf("another client connected with this link; only one %s can run per store", name))
+	case *events.TemporaryBan:
+		r.quit(errors.New(v.String()))
+	case *events.ConnectFailure:
+		// A refusal whatsmeow doesn't know; it won't reconnect after it.
+		r.quit(fmt.Errorf("WhatsApp refused the connection (%s): %s", v.Reason, v.Message))
+	case *events.ClientOutdated:
+		r.quit(fmt.Errorf("WhatsApp says this client is too old: update %s", name))
 	}
 }

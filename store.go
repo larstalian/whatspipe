@@ -9,12 +9,19 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
 	deviceFile = "device.db"
 	allowFile  = "allowlist.json"
 )
+
+// ownFiles are the files wapipe keeps in its folder; it touches no others.
+var ownFiles = []string{
+	deviceFile, deviceFile + "-wal", deviceFile + "-shm", deviceFile + "-journal",
+	allowFile, "." + allowFile + ".tmp",
+}
 
 // defaultDir is $XDG_DATA_HOME/<name>, or ~/.local/share/<name> when XDG_DATA_HOME is unset or
 // not absolute.
@@ -29,23 +36,27 @@ func defaultDir() (string, error) {
 	return filepath.Join(home, ".local", "share", name), nil
 }
 
-// prepareDir creates dir if needed and makes it and the files in it private to this user: the
-// device store holds the linked account's keys, and whoever reads them can read and send its
-// messages.
+// prepareDir creates dir if needed and makes it and wapipe's files in it private to this user:
+// the device store holds the linked account's keys, and whoever reads them can read and send
+// its messages. A folder that already holds other files and none of wapipe's is refused, so
+// a mistyped --dir can't change the modes of files that aren't wapipe's.
 func prepareDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	// MkdirAll leaves an existing folder's mode as it is.
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return err
-	}
 	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return os.MkdirAll(dir, 0o700)
+	}
 	if err != nil {
 		return err
 	}
+	own := func(e os.DirEntry) bool { return slices.Contains(ownFiles, e.Name()) }
+	if len(entries) > 0 && !slices.ContainsFunc(entries, own) {
+		return fmt.Errorf("%s has other files in it and none of %s's: give --dir a new or empty folder", dir, name)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
 	for _, e := range entries {
-		if e.Type().IsRegular() {
+		if own(e) && e.Type().IsRegular() {
 			if err := os.Chmod(filepath.Join(dir, e.Name()), 0o600); err != nil {
 				return err
 			}
@@ -58,6 +69,9 @@ func prepareDir(dir string) error {
 // and be messaged through it. Empty means nobody.
 type allowlist struct {
 	Allow []string `json:"allow"`
+	// Allowed numbers whose WhatsApp identity changed (since when): they count as not allowed
+	// until `allow` is run for them again.
+	Held map[string]time.Time `json:"held,omitempty"`
 }
 
 func loadAllow(dir string) (allowlist, error) {
@@ -79,6 +93,15 @@ func loadAllow(dir string) (allowlist, error) {
 			return allowlist{}, fmt.Errorf("%s: %w", path, err)
 		}
 	}
+	held := map[string]time.Time{}
+	for n, t := range a.Held {
+		norm, err := normalizeNumber(n)
+		if err != nil {
+			return allowlist{}, fmt.Errorf("%s: %w", path, err)
+		}
+		held[norm] = t
+	}
+	a.Held = held
 	return a, nil
 }
 
@@ -99,9 +122,9 @@ func saveAllow(dir string, a allowlist) error {
 	return os.Rename(tmp, filepath.Join(dir, allowFile))
 }
 
-// allowedIn says whether a number is on dir's allowlist, reading it each time, so `allow` and
-// `disallow` take effect in a running pipe at once. An allowlist that can't be read allows
-// nobody.
+// allowedIn says whether a number is on dir's allowlist and not held, reading it each time, so
+// `allow` and `disallow` take effect in a running pipe at once. An allowlist that can't be read
+// allows nobody.
 func allowedIn(dir string) func(number string) bool {
 	return func(n string) bool {
 		a, err := loadAllow(dir)
@@ -109,12 +132,43 @@ func allowedIn(dir string) func(number string) bool {
 			log.Printf("reading the allowlist: %v (treating it as empty)", err)
 			return false
 		}
-		return a.has(n)
+		return a.ok(n)
 	}
 }
 
-func (a allowlist) has(number string) bool {
-	return number != "" && slices.Contains(a.Allow, number)
+// holdIn holds an allowed number whose WhatsApp identity changed, and says whether that's new
+// (false for a number not on the allowlist, or already held).
+func holdIn(dir string, now func() time.Time) func(number string) bool {
+	return func(n string) bool {
+		a, err := loadAllow(dir)
+		if err != nil {
+			log.Printf("reading the allowlist: %v", err)
+			return false
+		}
+		if !a.has(n) || a.held(n) {
+			return false
+		}
+		a.Held[n] = now().UTC()
+		if err := saveAllow(dir, a); err != nil {
+			log.Printf("couldn't save that %s is held: %v", n, err)
+		}
+		return true
+	}
+}
+
+// has: n is on the allowlist, held or not.
+func (a allowlist) has(n string) bool {
+	return n != "" && slices.Contains(a.Allow, n)
+}
+
+func (a allowlist) held(n string) bool {
+	_, ok := a.Held[n]
+	return ok
+}
+
+// ok: n is on the allowlist and not held.
+func (a allowlist) ok(n string) bool {
+	return a.has(n) && !a.held(n)
 }
 
 // normalizeNumber turns "+47 123 45 678", "+47-123-45-678", "(+47) 12345678" or

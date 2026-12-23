@@ -70,3 +70,36 @@ func TestUsage(t *testing.T) {
 		t.Error("unknown flag: no error")
 	}
 }
+
+// A command or its arguments being wrong touches nothing on disk.
+func TestNothingTouchedBeforeCommandChecked(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "project")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "build.sh")
+	if err := os.WriteFile(script, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bad := [][]string{{"frobnicate"}, {"allow", "junk"}, {"allow"}, {"run", "extra"}, {"link", "x"}}
+	for _, args := range bad {
+		if _, err := cli(t, dir, args...); err == nil {
+			t.Errorf("%v: no error", args)
+		}
+	}
+	// And a good command refuses a folder that isn't wapipe's.
+	if _, err := cli(t, dir, "allowed"); err == nil {
+		t.Error("allowed in someone else's folder: no error")
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 || mode(t, script) != 0o755 || mode(t, dir) != 0o755 {
+		t.Fatalf("folder changed: %d entries, build.sh %o, folder %o", len(entries), mode(t, script), mode(t, dir))
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	if _, err := cli(t, missing, "frobnicate"); err == nil {
+		t.Error("no error")
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Errorf("a bad command created the folder: %v", err)
+	}
+}

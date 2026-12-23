@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -166,9 +167,21 @@ func TestRunNotLinked(t *testing.T) {
 func TestRemember(t *testing.T) {
 	c := &waClient{}
 	for i := range rememberMessages + 10 {
-		c.remember(string(rune('a'+i%26))+time.Duration(i).String(), alicePN, alicePN)
+		c.Remember(Incoming{ID: fmt.Sprint(i), From: "+4712345678", Source: [2]types.JID{aliceLID, aliceLID}})
 	}
 	if len(c.seen) != rememberMessages || len(c.order) != rememberMessages {
 		t.Fatalf("%d remembered", len(c.seen))
+	}
+	// A remembered message's receipt goes where it came from.
+	last := fmt.Sprint(rememberMessages + 9)
+	if src := c.receiptTo(last, "+4712345678"); src.chat != aliceLID || src.sender != aliceLID {
+		t.Fatalf("remembered: %+v", src)
+	}
+	// Forgotten, unknown, or named with another number: to that number's own chat.
+	for _, q := range [][2]string{{"0", "+4712345678"}, {"nope", "+4712345678"}, {last, "+4787654321"}} {
+		want := userJID(q[1])
+		if src := c.receiptTo(q[0], q[1]); src.chat != want || src.sender != want {
+			t.Errorf("%v: %+v", q, src)
+		}
 	}
 }

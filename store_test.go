@@ -122,3 +122,66 @@ func TestDefaultDir(t *testing.T) {
 		t.Errorf("without an absolute XDG_DATA_HOME: %s", d)
 	}
 }
+
+func mode(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st.Mode().Perm()
+}
+
+// Only wapipe's own files are made private; anything else in its folder is left as it is.
+func TestPrepareDirLeavesOtherFiles(t *testing.T) {
+	dir := t.TempDir()
+	own := filepath.Join(dir, allowFile)
+	other := filepath.Join(dir, "build.sh")
+	if err := os.WriteFile(own, []byte(`{"allow":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if m := mode(t, own); m != 0o600 {
+		t.Errorf("allowlist: %o", m)
+	}
+	if m := mode(t, other); m != 0o755 {
+		t.Errorf("someone else's file changed to %o", m)
+	}
+}
+
+// A folder of other files, none of them wapipe's, is refused and left as it is.
+func TestPrepareDirRefusesOthersFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "project")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "build.sh")
+	if err := os.WriteFile(script, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareDir(dir); err == nil {
+		t.Fatal("a folder of other files was taken")
+	}
+	if m := mode(t, script); m != 0o755 {
+		t.Errorf("build.sh: %o", m)
+	}
+	if m := mode(t, dir); m != 0o755 {
+		t.Errorf("folder: %o", m)
+	}
+	// An empty folder is fine, and made private.
+	empty := filepath.Join(t.TempDir(), "empty")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareDir(empty); err != nil {
+		t.Fatal(err)
+	}
+	if m := mode(t, empty); m != 0o700 {
+		t.Errorf("empty folder: %o", m)
+	}
+}

@@ -21,6 +21,13 @@ type fakeClient struct {
 	sendErr error
 	readErr error
 	n       int
+	kept    []string // ids Remember was told of
+}
+
+func (f *fakeClient) Remember(in Incoming) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.kept = append(f.kept, in.ID)
 }
 
 func (f *fakeClient) Send(_ context.Context, to, text string) (string, error) {
@@ -335,5 +342,29 @@ func TestConcurrentWrites(t *testing.T) {
 	wg.Wait()
 	if got := lines(t, out.String()); len(got) != 400 {
 		t.Fatalf("%d lines", len(got))
+	}
+}
+
+func TestReadRefusedToStrangers(t *testing.T) {
+	p, fc, out := newTestPipe("+4712345678")
+	serve(t, p, `{"type":"read","id":"3EB0ABC","from":"+4787654321","ref":"r"}`+"\n")
+	if len(fc.reads) != 0 {
+		t.Fatalf("a receipt went to a stranger: %+v", fc.reads)
+	}
+	got := lines(t, out.String())
+	if len(got) != 1 || got[0]["type"] != "error" || got[0]["ref"] != "r" ||
+		!strings.Contains(str(got[0]["message"]), "allowlist") {
+		t.Fatalf("stdout: %q", out.String())
+	}
+}
+
+// Only messages passed on are remembered for read receipts.
+func TestRememberOnlyPassed(t *testing.T) {
+	p, fc, _ := newTestPipe("+4712345678")
+	p.Message(Incoming{ID: "stranger", From: "+4787654321", Text: "hi", Time: time.Now()})
+	p.Message(Incoming{ID: "nonumber", From: "", Text: "hi", Time: time.Now()})
+	p.Message(Incoming{ID: "friend", From: "+4712345678", Text: "hi", Time: time.Now()})
+	if strings.Join(fc.kept, ",") != "friend" {
+		t.Fatalf("remembered %v", fc.kept)
 	}
 }

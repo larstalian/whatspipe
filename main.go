@@ -11,8 +11,10 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // name is the program's name, in its messages, its default folder and on the phone's list of
@@ -70,6 +72,34 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 		fmt.Fprintln(stdout, usage)
 		return nil
 	}
+	cmd, rest := args[0], args[1:]
+	// The command and its arguments are checked before anything on disk is touched.
+	var do func(dir string) error
+	switch cmd {
+	case "link":
+		do = func(dir string) error { return cmdLink(ctx, dir) }
+	case "unlink":
+		do = func(dir string) error { return cmdUnlink(ctx, dir) }
+	case "run":
+		do = func(dir string) error { return cmdRun(ctx, dir, stdin, stdout) }
+	case "allowed":
+		do = func(dir string) error { return cmdAllowed(dir, stdout) }
+	case "allow", "disallow":
+		if len(rest) == 0 {
+			return fmt.Errorf("say which number: %s %s <number>", name, cmd)
+		}
+		n, err := normalizeNumber(strings.Join(rest, " "))
+		if err != nil {
+			return err
+		}
+		rest = nil
+		do = func(dir string) error { return cmdAllow(dir, cmd == "allow", n, stdout) }
+	default:
+		return fmt.Errorf("no command %q\n\n%s", cmd, usage)
+	}
+	if len(rest) > 0 {
+		return fmt.Errorf("%s takes no arguments", cmd)
+	}
 	if *dir == "" {
 		d, err := defaultDir()
 		if err != nil {
@@ -80,38 +110,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 	if err := prepareDir(*dir); err != nil {
 		return err
 	}
-	cmd, rest := args[0], args[1:]
-	noArgs := func() error {
-		if len(rest) > 0 {
-			return fmt.Errorf("%s takes no arguments", cmd)
-		}
-		return nil
-	}
-	switch cmd {
-	case "link":
-		if err := noArgs(); err != nil {
-			return err
-		}
-		return cmdLink(ctx, *dir)
-	case "unlink":
-		if err := noArgs(); err != nil {
-			return err
-		}
-		return cmdUnlink(ctx, *dir)
-	case "run":
-		if err := noArgs(); err != nil {
-			return err
-		}
-		return cmdRun(ctx, *dir, stdin, stdout)
-	case "allowed":
-		if err := noArgs(); err != nil {
-			return err
-		}
-		return cmdAllowed(*dir, stdout)
-	case "allow", "disallow":
-		return cmdAllow(*dir, cmd == "allow", rest, stdout)
-	}
-	return fmt.Errorf("no command %q\n\n%s", cmd, usage)
+	return do(*dir)
 }
 
 func cmdAllowed(dir string, stdout io.Writer) error {
@@ -124,52 +123,43 @@ func cmdAllowed(dir string, stdout io.Writer) error {
 	}
 	for _, n := range a.Allow {
 		fmt.Fprintln(stdout, n)
+		if t, ok := a.Held[n]; ok {
+			fmt.Fprintf(os.Stderr, "%s is held: its WhatsApp identity changed at %s. Once you know it's still them, run %s allow %s\n",
+				n, t.Format(time.RFC3339), name, n)
+		}
 	}
 	return nil
 }
 
-// cmdAllow adds or removes a number. The number may come in several words ("+47 123 45 678").
-func cmdAllow(dir string, allow bool, args []string, stdout io.Writer) error {
-	verb := "disallow"
-	if allow {
-		verb = "allow"
-	}
-	if len(args) == 0 {
-		return fmt.Errorf("say which number: %s %s <number>", name, verb)
-	}
-	n, err := normalizeNumber(strings.Join(args, " "))
-	if err != nil {
-		return err
-	}
+// cmdAllow adds or removes number. Allowing a held number trusts its new identity.
+func cmdAllow(dir string, allow bool, n string, stdout io.Writer) error {
 	a, err := loadAllow(dir)
 	if err != nil {
 		return err
 	}
-	has := a.has(n)
 	switch {
-	case allow && has:
+	case allow && a.held(n):
+		delete(a.Held, n)
+		if err := saveAllow(dir, a); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Allowed %s again, with its new identity.\n", n)
+	case allow && a.has(n):
 		fmt.Fprintf(stdout, "%s is already allowed.\n", n)
-		return nil
-	case !allow && !has:
-		fmt.Fprintf(stdout, "%s wasn't allowed.\n", n)
-		return nil
 	case allow:
 		a.Allow = append(a.Allow, n)
-	default:
-		var keep []string
-		for _, x := range a.Allow {
-			if x != n {
-				keep = append(keep, x)
-			}
+		if err := saveAllow(dir, a); err != nil {
+			return err
 		}
-		a.Allow = keep
-	}
-	if err := saveAllow(dir, a); err != nil {
-		return err
-	}
-	if allow {
 		fmt.Fprintf(stdout, "Allowed %s.\n", n)
-	} else {
+	case !a.has(n):
+		fmt.Fprintf(stdout, "%s wasn't allowed.\n", n)
+	default:
+		a.Allow = slices.DeleteFunc(a.Allow, func(x string) bool { return x == n })
+		delete(a.Held, n)
+		if err := saveAllow(dir, a); err != nil {
+			return err
+		}
 		fmt.Fprintf(stdout, "Disallowed %s.\n", n)
 	}
 	return nil

@@ -21,8 +21,13 @@ Read these before you use it.
   phone is off, but WhatsApp unlinks it when the phone hasn't been online for about 14 days.
   `run` then says `{"type":"unlinked"}` and exits 3; run `wapipe link` again.
 - **The store folder holds the account's keys.** Anyone who can read it can read and send
-  that account's messages. wapipe makes it private to your user (folder `0700`, files `0600`);
-  keep it out of backups you share and don't copy it between machines.
+  that account's messages. On Linux, macOS and other Unix systems wapipe makes it private to
+  your user (folder `0700`, its files `0600`); on Windows it sets no permissions, so put it
+  somewhere only you can read. Keep it out of backups you share and don't copy it between
+  machines.
+- **The allowlist trusts numbers, and a number can change hands.** When an allowed number's
+  WhatsApp identity changes, wapipe stops trusting it until you say so: see
+  [Identity changes](#identity-changes).
 - WhatsApp shows the account as having received a message (the grey ticks) for every message,
   as any WhatsApp client does. The blue ticks (read) are only sent when your program asks for
   them.
@@ -48,14 +53,16 @@ wapipe run                        # the pipe
 ```
 
 All commands take `--dir DIR` before the command: the folder for the device store and the
-allowlist. The default is `$XDG_DATA_HOME/wapipe`, or `~/.local/share/wapipe`.
+allowlist. The default is `$XDG_DATA_HOME/wapipe`, or `~/.local/share/wapipe`. It is created
+if it doesn't exist; an existing folder must be empty or already wapipe's (a folder of other
+files is refused), and wapipe only touches its own files in it.
 
 | Command | What it does |
 | --- | --- |
 | `wapipe link` | Prints a QR code in the terminal. On the phone: WhatsApp → Settings → Linked devices → Link a device, and scan it. Exits 0 once linked. |
-| `wapipe allow <number>` | Adds a number to the allowlist. |
+| `wapipe allow <number>` | Adds a number to the allowlist, or trusts a held number again. |
 | `wapipe disallow <number>` | Takes a number off the allowlist. |
-| `wapipe allowed` | Prints the allowlist, one number per line (nothing when it's empty). |
+| `wapipe allowed` | Prints the allowlist, one number per line (nothing when it's empty). Held numbers are listed too, and named on stderr. |
 | `wapipe unlink` | Logs the device out of WhatsApp and deletes the device store (the allowlist stays). |
 | `wapipe run` | The pipe, described below. |
 
@@ -64,10 +71,44 @@ dashes, dots and brackets are dropped (`"+47 123 45 678"`), and a leading `00` c
 A number without `+` or `00` in front is refused rather than guessed at.
 
 **The allowlist decides everything.** Messages from numbers not on it are dropped, and wapipe
-refuses to send to numbers not on it, so a bug in your program can't message strangers. An
-empty allowlist means nobody. It is the file `allowlist.json` in the store folder, read again
-on every message and every send, so `allow` and `disallow` take effect while `run` is
-running.
+refuses to send messages or read receipts to numbers not on it, so a bug in your program
+can't message strangers. An empty allowlist means nobody. It is the file `allowlist.json` in
+the store folder, read again on every message and every request, so `allow` and `disallow`
+take effect while `run` is running.
+
+### Identity changes
+
+WhatsApp gives every phone its own identity key. When an allowed number's key changes, the
+phone behind that number is no longer the one you allowed, or at least not the same install:
+WhatsApp was reinstalled on it (a new phone, a reset, or just deleting and installing the app
+again all do it), or the number now belongs to someone else (a recycled number, a SIM swap,
+or someone who got the account's registration code).
+
+wapipe can't tell those apart, so it holds the number: `run` writes
+
+```json
+{"type":"identity_changed","from":"+4712345678"}
+```
+
+and from then on drops that number's messages, refuses sends and read receipts to it, and
+doesn't resend it earlier messages, as if it weren't on the allowlist. The hold is kept in
+`allowlist.json`, so it survives a restart. Once you've made sure it's still the same person
+(ask them, some other way than WhatsApp), lift it:
+
+```sh
+wapipe allow +4712345678
+```
+
+Messages that number sent while it was held are not passed on later.
+
+The hold happens when wapipe first meets the new key, which is before the message that
+brought it is passed on. It only covers allowed numbers: anyone not on the allowlist is
+dropped anyway, and a number you add later is trusted as it is then.
+
+One gap remains. WhatsApp usually tells wapipe of the new key as soon as it exists, but if the
+first wapipe hears of it is the new phone asking again for a message wapipe sent earlier
+(one the old phone never got), that one message is sent to the new phone before the hold
+starts.
 
 ## The protocol
 
@@ -113,13 +154,21 @@ A message:
   this account sent from its other devices, and messages from senders whose number WhatsApp
   hasn't told this device are all dropped: nothing on stdout, and no read receipt.
 
-If WhatsApp unlinks the device (logged out on the phone, or the phone offline for too long):
+When an allowed number's identity changes (see [Identity changes](#identity-changes)):
+
+```json
+{"type":"identity_changed","from":"+4712345678"}
+```
+
+If WhatsApp unlinks the device (logged out on the phone, the phone offline for too long, the
+number banned (406) or the account locked (403)):
 
 ```json
 {"type":"unlinked"}
 ```
 
-and `run` exits 3.
+and `run` exits 3. WhatsApp has then ended the link and wapipe has deleted the device store's
+keys; `wapipe link` makes a new one.
 
 ### stdin
 
@@ -136,7 +185,7 @@ Send a message:
 {"type":"error","ref":"42","message":"+4711111111 isn't on the allowlist"}
 ```
 
-Sending fails, with an `error`, when `to` isn't a number, isn't on the allowlist, `text` is
+Sending fails, with an `error`, when `to` isn't a number, isn't on the allowlist (or is held), `text` is
 empty, or WhatsApp doesn't take it (for one, while disconnected; nothing is queued or retried,
 that's up to you). A send waits up to 30 seconds for WhatsApp.
 
@@ -147,8 +196,9 @@ Mark a message read (the blue ticks):
 ```
 
 Use the `id` and `from` of a `message` line. This is best effort: nothing comes back when it
-works, and a failure from WhatsApp is only logged on stderr. A `read` without an `id` or with
-a `from` that isn't a number gets an `error` line (with your `ref`, if you gave one).
+works, and a failure from WhatsApp is only logged on stderr. A `read` without an `id`, with a
+`from` that isn't a number, or with a `from` that isn't allowed (or is held) gets an `error`
+line (with your `ref`, if you gave one).
 
 A line that isn't JSON, or has an unknown `type`, gets an error and wapipe carries on:
 
@@ -165,9 +215,9 @@ When stdin ends (EOF), wapipe finishes the requests before it, disconnects, and 
 | Code | Why |
 | --- | --- |
 | 0 | stdin ended, or SIGINT/SIGTERM |
-| 1 | an error (on stderr), such as another client taking over the link, a temporary ban, or WhatsApp saying this client is too old |
+| 1 | an error (on stderr), such as another client taking over the link, a temporary ban, WhatsApp refusing the connection for a reason wapipe doesn't know, or WhatsApp saying this client is too old |
 | 2 | not linked: run `wapipe link` |
-| 3 | WhatsApp unlinked the device (after `{"type":"unlinked"}`) |
+| 3 | WhatsApp unlinked the device (after `{"type":"unlinked"}`): logged out, the phone offline too long, a ban (406) or a locked account (403). The device store's keys are deleted. |
 
 ### Example
 
