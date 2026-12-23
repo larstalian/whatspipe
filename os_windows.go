@@ -8,7 +8,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// setUmask does nothing: Windows has no umask, and wapipe sets no permissions there.
+// setUmask does nothing: Windows has no umask, and renraku sets no permissions there.
 func setUmask() {}
 
 // lockFile takes an exclusive lock on f, waiting for it.

@@ -18,7 +18,7 @@ const (
 	lockName   = "allowlist.lock"
 )
 
-// ownFiles are the files wapipe keeps in its folder; it touches no others.
+// ownFiles are the files renraku keeps in its folder; it touches no others.
 var ownFiles = []string{
 	deviceFile, deviceFile + "-wal", deviceFile + "-shm", deviceFile + "-journal",
 	allowFile, "." + allowFile + ".tmp", lockName,
@@ -37,10 +37,10 @@ func defaultDir() (string, error) {
 	return filepath.Join(home, ".local", "share", name), nil
 }
 
-// prepareDir creates dir if needed and makes it and wapipe's files in it private to this user:
+// prepareDir creates dir if needed and makes it and renraku's files in it private to this user:
 // the device store holds the linked account's keys, and whoever reads them can read and send
-// its messages. A folder that already holds other files and none of wapipe's is refused, so
-// a mistyped --dir can't change the modes of files that aren't wapipe's.
+// its messages. A folder that already holds other files and none of renraku's is refused, so
+// a mistyped --dir can't change the modes of files that aren't renraku's.
 func prepareDir(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -118,7 +118,7 @@ func loadAllow(dir string) (allowlist, error) {
 	return a, nil
 }
 
-// updateAllow changes allowlist.json under an exclusive lock, so wapipe processes changing it
+// updateAllow changes allowlist.json under an exclusive lock, so renraku processes changing it
 // at once (run holding a number while `allow` runs) don't lose each other's changes. change
 // says whether it changed anything to save.
 func updateAllow(dir string, change func(a *allowlist) bool) error {

@@ -134,7 +134,7 @@ func mode(t *testing.T, path string) os.FileMode {
 	return st.Mode().Perm()
 }
 
-// Only wapipe's own files are made private; anything else in its folder is left as it is.
+// Only renraku's own files are made private; anything else in its folder is left as it is.
 func TestPrepareDirLeavesOtherFiles(t *testing.T) {
 	dir := t.TempDir()
 	own := filepath.Join(dir, allowFile)
@@ -158,7 +158,7 @@ func TestPrepareDirLeavesOtherFiles(t *testing.T) {
 	}
 }
 
-// A folder of other files, none of them wapipe's, is refused and left as it is.
+// A folder of other files, none of them renraku's, is refused and left as it is.
 func TestPrepareDirRefusesOthersFolder(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "project")
 	if err := os.Mkdir(dir, 0o755); err != nil {
@@ -193,7 +193,7 @@ func TestPrepareDirRefusesOthersFolder(t *testing.T) {
 	}
 }
 
-// chmod sets a mode whatever the umask (TestRunNotLinked sets wapipe's own).
+// chmod sets a mode whatever the umask (TestRunNotLinked sets renraku's own).
 func chmod(t *testing.T, path string, m os.FileMode) {
 	t.Helper()
 	if err := os.Chmod(path, m); err != nil {

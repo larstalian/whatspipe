@@ -1,4 +1,4 @@
-module github.com/larstalian/wapipe
+module github.com/larstalian/renraku
 
 go 1.26.0
 

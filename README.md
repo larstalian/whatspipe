@@ -1,6 +1,6 @@
-# wapipe
+# renraku
 
-wapipe turns a WhatsApp account into a stdin/stdout pipe for any program. It links to the
+renraku turns a WhatsApp account into a stdin/stdout pipe for any program. It links to the
 account as a linked device (as WhatsApp Web does), writes the text messages it gets from the
 numbers you allow to stdout as JSON Lines, and sends the messages your program writes to its
 stdin.
@@ -16,17 +16,17 @@ Read these before you use it.
 
 - **This is an unofficial WhatsApp client.** WhatsApp's terms of service don't allow
   unofficial clients, and WhatsApp can ban a number that uses one, without warning. Use a
-  number dedicated to wapipe, not your own.
+  number dedicated to renraku, not your own.
 - **The phone has to come online now and then.** A linked device keeps working while the
   phone is off, but WhatsApp unlinks it when the phone hasn't been online for about 14 days.
-  `run` then says `{"type":"unlinked"}` and exits 3; run `wapipe link` again.
+  `run` then says `{"type":"unlinked"}` and exits 3; run `renraku link` again.
 - **The store folder holds the account's keys.** Anyone who can read it can read and send
-  that account's messages. On Linux, macOS and other Unix systems wapipe makes it private to
+  that account's messages. On Linux, macOS and other Unix systems renraku makes it private to
   your user (folder `0700`, its files `0600`); on Windows it sets no permissions, so put it
   somewhere only you can read. Keep it out of backups you share and don't copy it between
   machines.
 - **The allowlist trusts numbers, and a number can change hands.** When an allowed number's
-  WhatsApp identity changes, wapipe stops trusting it until you say so: see
+  WhatsApp identity changes, renraku stops trusting it until you say so: see
   [Identity changes](#identity-changes).
 - WhatsApp shows the account as having received a message (the grey ticks) for every message,
   as any WhatsApp client does. The blue ticks (read) are only sent when your program asks for
@@ -39,7 +39,7 @@ Read these before you use it.
 ## Install
 
 ```sh
-go install github.com/larstalian/wapipe@latest
+go install github.com/larstalian/renraku@latest
 ```
 
 It needs Go 1.26 or later and a C compiler (cgo, for SQLite).
@@ -47,30 +47,30 @@ It needs Go 1.26 or later and a C compiler (cgo, for SQLite).
 ## Use
 
 ```sh
-wapipe link                       # scan the QR code with the account's phone
-wapipe allow +4712345678          # who may message it, and be messaged through it
-wapipe run                        # the pipe
+renraku link                       # scan the QR code with the account's phone
+renraku allow +4712345678          # who may message it, and be messaged through it
+renraku run                        # the pipe
 ```
 
 All commands take `--dir DIR` before the command: the folder for the device store and the
-allowlist. The default is `$XDG_DATA_HOME/wapipe`, or `~/.local/share/wapipe`. It is created
-if it doesn't exist; an existing folder must be empty or already wapipe's (a folder of other
-files is refused), and wapipe only touches its own files in it.
+allowlist. The default is `$XDG_DATA_HOME/renraku`, or `~/.local/share/renraku`. It is created
+if it doesn't exist; an existing folder must be empty or already renraku's (a folder of other
+files is refused), and renraku only touches its own files in it.
 
 | Command | What it does |
 | --- | --- |
-| `wapipe link` | Prints a QR code in the terminal. On the phone: WhatsApp → Settings → Linked devices → Link a device, and scan it. Exits 0 once linked. |
-| `wapipe allow <number>` | Adds a number to the allowlist, or trusts a held number again. |
-| `wapipe disallow <number>` | Takes a number off the allowlist. |
-| `wapipe allowed` | Prints the allowlist, one number per line (nothing when it's empty). Held numbers are listed too, and named on stderr. |
-| `wapipe unlink` | Logs the device out of WhatsApp and deletes the device store (the allowlist stays). |
-| `wapipe run` | The pipe, described below. |
+| `renraku link` | Prints a QR code in the terminal. On the phone: WhatsApp → Settings → Linked devices → Link a device, and scan it. Exits 0 once linked. |
+| `renraku allow <number>` | Adds a number to the allowlist, or trusts a held number again. |
+| `renraku disallow <number>` | Takes a number off the allowlist. |
+| `renraku allowed` | Prints the allowlist, one number per line (nothing when it's empty). Held numbers are listed too, and named on stderr. |
+| `renraku unlink` | Logs the device out of WhatsApp and deletes the device store (the allowlist stays). |
+| `renraku run` | The pipe, described below. |
 
 Numbers are in international (E.164) form with their country code: `+4712345678`. Spaces,
 dashes, dots and brackets are dropped (`"+47 123 45 678"`), and a leading `00` counts as `+`.
 A number without `+` or `00` in front is refused rather than guessed at.
 
-**The allowlist decides everything.** Messages from numbers not on it are dropped, and wapipe
+**The allowlist decides everything.** Messages from numbers not on it are dropped, and renraku
 refuses to send messages or read receipts to numbers not on it, so a bug in your program
 can't message strangers. An empty allowlist means nobody. It is the file `allowlist.json` in
 the store folder, read again on every message and every request, so `allow` and `disallow`
@@ -86,7 +86,7 @@ longer the one you allowed, or at least not the same install: WhatsApp was reins
 now belongs to someone else (a recycled number, a SIM swap, or someone who got the account's
 registration code).
 
-wapipe can't tell those apart, so it holds the number: `run` writes
+renraku can't tell those apart, so it holds the number: `run` writes
 
 ```json
 {"type":"identity_changed","from":"+4712345678"}
@@ -98,20 +98,22 @@ doesn't resend it earlier messages, as if it weren't on the allowlist. The hold 
 (ask them, some other way than WhatsApp), lift it:
 
 ```sh
-wapipe allow +4712345678
+renraku allow +4712345678
 ```
 
-Messages that number sent while it was held are not passed on later. If wapipe can't save a
-hold, it keeps it in memory and `run` exits 1, rather than carry on and forget it.
+Messages that number sent while it was held are not passed on later. If renraku can't save a
+hold, it keeps it in memory and `run` exits 1, rather than carry on and forget it. A restart
+forgets a hold kept only in memory, so a program that restarts `run` on its own should stop, or
+`disallow` the number, when that happens.
 
 What holds a number, each before the message that brought it is passed on:
 
 - **WhatsApp's notice** that the number's identity changed.
 - **A changed key on a device seen before**: one of the number's devices showing a key other
-  than the one wapipe stored for it.
-- **Another account for the number**: wapipe records the account (LID) each allowed number is
+  than the one renraku stored for it.
+- **Another account for the number**: renraku records the account (LID) each allowed number is
   first seen with, in `allowlist.json`. A message from that number by a different account holds
-  it, whichever device or address it comes from. `wapipe allow` forgets the recorded account,
+  it, whichever device or address it comes from. `renraku allow` forgets the recorded account,
   so the next one seen is recorded.
 
 What doesn't:
@@ -122,13 +124,13 @@ What doesn't:
   account check needs it.
 - Numbers not on the allowlist, which are dropped anyway. A number you add later is trusted as
   it is then.
-- One message can still get out. If wapipe first meets a new key while sending (the new phone
-  asking again for a message wapipe sent earlier, one the old phone never got), that message
+- One message can still get out. If renraku first meets a new key while sending (the new phone
+  asking again for a message renraku sent earlier, one the old phone never got), that message
   goes to the new phone before the hold starts. WhatsApp's notice usually comes first.
 
 ## The protocol
 
-`wapipe run` speaks JSON Lines: one JSON object per line, each with a `type`.
+`renraku run` speaks JSON Lines: one JSON object per line, each with a `type`.
 
 - **stdout** carries only these lines, each written whole and flushed as it happens.
 - **stderr** carries logs, for people.
@@ -145,7 +147,7 @@ Once connected and logged in:
 ```
 
 `me` is the linked account's number. `ready` comes once. After that, when the connection
-drops and comes back (wapipe reconnects by itself):
+drops and comes back (renraku reconnects by itself):
 
 ```json
 {"type":"disconnected"}
@@ -183,8 +185,8 @@ number banned (406) or the account locked (403)):
 {"type":"unlinked"}
 ```
 
-and `run` exits 3. WhatsApp has then ended the link and wapipe has deleted the device store's
-keys; `wapipe link` makes a new one.
+and `run` exits 3. WhatsApp has then ended the link and renraku has deleted the device store's
+keys; `renraku link` makes a new one.
 
 ### stdin
 
@@ -216,7 +218,7 @@ works, and a failure from WhatsApp is only logged on stderr. A `read` without an
 `from` that isn't a number, or with a `from` that isn't allowed (or is held) gets an `error`
 line (with your `ref`, if you gave one).
 
-A line that isn't JSON, or has an unknown `type`, gets an error and wapipe carries on:
+A line that isn't JSON, or has an unknown `type`, gets an error and renraku carries on:
 
 ```json
 {"type":"error","message":"bad JSON: invalid character 'o' in literal null (expecting 'u')"}
@@ -224,21 +226,21 @@ A line that isn't JSON, or has an unknown `type`, gets an error and wapipe carri
 
 Blank lines are ignored. Lines over 1 MiB are refused with an error.
 
-When stdin ends (EOF), wapipe finishes the requests before it, disconnects, and exits 0.
+When stdin ends (EOF), renraku finishes the requests before it, disconnects, and exits 0.
 
 ### Exit codes of `run`
 
 | Code | Why |
 | --- | --- |
 | 0 | stdin ended, or SIGINT/SIGTERM |
-| 1 | an error (on stderr), such as another client taking over the link, a temporary ban, WhatsApp refusing the connection for a reason wapipe doesn't know, or WhatsApp saying this client is too old |
-| 2 | not linked: run `wapipe link` |
+| 1 | an error (on stderr), such as another client taking over the link, a temporary ban, WhatsApp refusing the connection for a reason renraku doesn't know, or WhatsApp saying this client is too old |
+| 2 | not linked: run `renraku link` |
 | 3 | WhatsApp unlinked the device (after `{"type":"unlinked"}`): logged out, the phone offline too long, a ban (406) or a locked account (403). The device store's keys are deleted. |
 
 ### Example
 
 ```sh
-$ wapipe run
+$ renraku run
 {"type":"ready","me":"+4787654321"}
 {"type":"message","id":"3EB0C431C26A1916E4A5","from":"+4712345678","text":"ping","time":"2026-12-22T13:30:00Z"}
 {"type":"read","id":"3EB0C431C26A1916E4A5","from":"+4712345678"}
@@ -246,11 +248,11 @@ $ wapipe run
 {"type":"sent","ref":"1","id":"3EB0A9F5B7D3E2C1"}
 ```
 
-(The `read` and `send` lines are typed on stdin.) A program would start `wapipe run` as a
+(The `read` and `send` lines are typed on stdin.) A program would start `renraku run` as a
 child process, read its stdout line by line and write requests to its stdin.
 
 ## License
 
-GPL-3.0 (see [LICENSE](LICENSE)), because wapipe links
+GPL-3.0 (see [LICENSE](LICENSE)), because renraku links
 [go.mau.fi/libsignal](https://github.com/tulir/libsignal), which is GPL-3.0.
 [whatsmeow](https://github.com/tulir/whatsmeow) is MPL-2.0; go-sqlite3 and qrterminal are MIT.
